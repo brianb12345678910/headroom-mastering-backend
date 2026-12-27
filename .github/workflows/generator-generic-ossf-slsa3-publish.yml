@@ -55,14 +55,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          image_tag="${TAG//[^A-Za-z0-9_.-]/-}"
+          artifact_tag="${TAG//[^A-Za-z0-9_.-]/-}"
           git archive --format=tar.gz --prefix=headroom-mastering-backend/ \
-            --output="dist/headroom-mastering-backend-${TAG}-source.tar.gz" HEAD
-          docker save --output "dist/headroom-mastering-backend-${TAG}.tar" \
-            "headroom-mastering-backend:$image_tag"
+            --output="dist/headroom-mastering-backend-${artifact_tag}-source.tar.gz" HEAD
+          docker save --output "dist/headroom-mastering-backend-${artifact_tag}.tar" \
+            "headroom-mastering-backend:${artifact_tag}"
           (
             cd dist
-            sha256sum "headroom-mastering-backend-${TAG}-source.tar.gz" "headroom-mastering-backend-${TAG}.tar" > SHA256SUMS
+            sha256sum \
+              "headroom-mastering-backend-${artifact_tag}-source.tar.gz" \
+              "headroom-mastering-backend-${artifact_tag}.tar" \
+              > SHA256SUMS
           )
 
       - name: Generate provenance subjects
@@ -71,13 +74,14 @@ jobs:
           TAG: ${{ steps.release-tag.outputs.tag }}
         run: |
           set -euo pipefail
+          artifact_tag="${TAG//[^A-Za-z0-9_.-]/-}"
           hashes="$(
             sha256sum \
-              "dist/headroom-mastering-backend-${TAG}-source.tar.gz" \
-              "dist/headroom-mastering-backend-${TAG}.tar" \
+              "dist/headroom-mastering-backend-${artifact_tag}-source.tar.gz" \
+              "dist/headroom-mastering-backend-${artifact_tag}.tar" \
               | base64 -w0
           )"
-          echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+          printf 'digests=%s\n' "$hashes" >> "$GITHUB_OUTPUT"
 
       - name: Ensure release exists
         env:
@@ -95,9 +99,10 @@ jobs:
           TAG: ${{ steps.release-tag.outputs.tag }}
         run: |
           set -euo pipefail
+          artifact_tag="${TAG//[^A-Za-z0-9_.-]/-}"
           gh release upload "$TAG" \
-            dist/headroom-mastering-backend-"${TAG}"-source.tar.gz \
-            dist/headroom-mastering-backend-"${TAG}".tar \
+            "dist/headroom-mastering-backend-${artifact_tag}-source.tar.gz" \
+            "dist/headroom-mastering-backend-${artifact_tag}.tar" \
             dist/SHA256SUMS \
             --clobber
 
