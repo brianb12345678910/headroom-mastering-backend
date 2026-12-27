@@ -1,4 +1,5 @@
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 
@@ -33,7 +34,7 @@ async def master_track(
     """Process an uploaded audio track and return the mastered WAV file."""
     input_bytes = await file.read()
     try:
-        processed_bytes = process_track(input_bytes, console)
+        processed_bytes = await run_in_threadpool(process_track, input_bytes, console)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
