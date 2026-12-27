@@ -1,66 +1,115 @@
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
+name: Build and attest release artifacts
 
-# This workflow lets you generate SLSA provenance file for your project.
-# The generation satisfies level 3 for the provenance requirements - see https://slsa.dev/spec/v0.1/requirements
-# The project is an initiative of the OpenSSF (openssf.org) and is developed at
-# https://github.com/slsa-framework/slsa-github-generator.
-# The provenance file can be verified using https://github.com/slsa-framework/slsa-verifier.
-# For more information about SLSA and how it improves the supply-chain, visit slsa.dev.
-
-name: SLSA generic generator
 on:
-  workflow_dispatch:
   release:
-    types: [created]
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to receive the artifacts and provenance
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build release artifacts
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       digests: ${{ steps.hash.outputs.digests }}
+      release-tag: ${{ steps.release-tag.outputs.tag }}
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-      # ========================================================
-      #
-      # Step 1: Build your artifacts.
-      #
-      # ========================================================
-      - name: Build artifacts
-        run: |
-            # These are some amazing artifacts.
-            echo "artifact1" > artifact1
-            echo "artifact2" > artifact2
-
-      # ========================================================
-      #
-      # Step 2: Add a step to generate the provenance subjects
-      #         as shown below. Update the sha256 sum arguments
-      #         to include all binaries that you generate
-      #         provenance for.
-      #
-      # ========================================================
-      - name: Generate subject for provenance
-        id: hash
+      - name: Resolve release tag
+        id: release-tag
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          tag="${EVENT_TAG:-$INPUT_TAG}"
+          if [[ -z "$tag" ]]; then
+            echo "Unable to determine a release tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-          # List the artifacts the provenance will refer to.
-          files=$(ls artifact*)
-          # Generate the subjects (base64 encoded).
-          echo "hashes=$(sha256sum $files | base64 -w0)" >> "${GITHUB_OUTPUT}"
+      - name: Build Docker image
+        env:
+          TAG: ${{ steps.release-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image_tag="${TAG//[^A-Za-z0-9_.-]/-}"
+          docker build --tag "headroom-mastering-backend:$image_tag" .
+
+      - name: Package release artifacts
+        env:
+          TAG: ${{ steps.release-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          image_tag="${TAG//[^A-Za-z0-9_.-]/-}"
+          git archive --format=tar.gz --prefix=headroom-mastering-backend/ \
+            --output="dist/headroom-mastering-backend-${TAG}-source.tar.gz" HEAD
+          docker save --output "dist/headroom-mastering-backend-${TAG}.tar" \
+            "headroom-mastering-backend:$image_tag"
+          (
+            cd dist
+            sha256sum "headroom-mastering-backend-${TAG}-source.tar.gz" "headroom-mastering-backend-${TAG}.tar" > SHA256SUMS
+          )
+
+      - name: Generate provenance subjects
+        id: hash
+        env:
+          TAG: ${{ steps.release-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          hashes="$(
+            sha256sum \
+              "dist/headroom-mastering-backend-${TAG}-source.tar.gz" \
+              "dist/headroom-mastering-backend-${TAG}.tar" \
+              | base64 -w0
+          )"
+          echo "hashes=$hashes" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+
+      - name: Upload release artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            dist/headroom-mastering-backend-"${TAG}"-source.tar.gz \
+            dist/headroom-mastering-backend-"${TAG}".tar \
+            dist/SHA256SUMS \
+            --clobber
 
   provenance:
+    name: Generate SLSA provenance
     needs: [build]
     permissions:
-      actions: read   # To read the workflow path.
-      id-token: write # To sign the provenance.
-      contents: write # To add assets to a release.
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v1.4.0
+      actions: read
+      id-token: write
+      contents: write
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
     with:
-      base64-subjects: "${{ needs.build.outputs.digests }}"
-      upload-assets: true # Optional: Upload to a new release
+      base64-subjects: ${{ needs.build.outputs.digests }}
+      upload-assets: true
+      upload-tag-name: ${{ needs.build.outputs.release-tag }}
